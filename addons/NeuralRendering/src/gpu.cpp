@@ -144,7 +144,8 @@ void Kernel::Dispatch(ID3D12Device *device, Recording &rec, const void *constant
     rec.list->SetComputeRootDescriptorTable(1, rec.Gpu(base));
     rec.list->Dispatch(gx, gy, 1);
 }
-void Gpu::Initialize(const LUID *luid, bool elevatedPriority) {
+void Gpu::Initialize(const LUID *luid, bool elevatedPriority, uint32_t vendor) {
+    const char *vendorName = vendor == AmdVendor ? "AMD" : "NVIDIA";
     ComPtr<IDXGIFactory6> factory;
     Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "Create DXGI factory");
     if (luid)
@@ -156,20 +157,21 @@ void Gpu::Initialize(const LUID *luid, bool elevatedPriority) {
                 break;
             DXGI_ADAPTER_DESC1 d{};
             candidate->GetDesc1(&d);
-            if (d.VendorId == 0x10de && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+            if (d.VendorId == vendor && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
                 adapter = candidate;
                 break;
             }
         }
     if (!adapter)
-        throw std::runtime_error("No NVIDIA adapter");
+        throw std::runtime_error(std::string("No ") + vendorName + " adapter");
     DXGI_ADAPTER_DESC1 d{};
     Check(adapter->GetDesc1(&d), "Read adapter");
-    if (d.VendorId != 0x10de)
-        throw std::runtime_error("NR requires the NVIDIA capture adapter");
+    if (d.VendorId != vendor)
+        throw std::runtime_error(std::string("The selected NR backend requires the ") + vendorName +
+                                 " capture adapter; select that GPU for Lossless Scaling or change the NR backend");
     adapterName = d.Description;
     Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)),
-          "Create NVIDIA D3D12 device");
+          vendor == AmdVendor ? "Create AMD D3D12 device" : "Create NVIDIA D3D12 device");
     D3D12_COMMAND_QUEUE_DESC q{};
     q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     // LS raises its D3D11 GPU priority. Its frame generation now depends on this

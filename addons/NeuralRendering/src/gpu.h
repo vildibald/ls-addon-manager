@@ -56,7 +56,10 @@ class Gpu {
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
     std::wstring adapterName;
-    void Initialize(const LUID *requiredAdapter = nullptr, bool elevatedPriority = false);
+    static constexpr uint32_t NvidiaVendor = 0x10de, AmdVendor = 0x1002;
+    // vendor: the PCI vendor the selected backend requires on the capture adapter.
+    void Initialize(const LUID *requiredAdapter = nullptr, bool elevatedPriority = false,
+                    uint32_t vendor = NvidiaVendor);
     Resource Texture(uint32_t width, uint32_t height, DXGI_FORMAT,
                      D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     Resource Buffer(uint64_t bytes, D3D12_HEAP_TYPE, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE);

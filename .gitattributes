@@ -5,3 +5,4 @@
 # Reviewed upstream bytes must hash identically after checkout on every platform.
 addons/NeuralRendering/third_party/nvof/*.h text eol=lf whitespace=-blank-at-eol
 addons/NeuralRendering/third_party/optiscaler/*.hlsl text eol=lf
+addons/NeuralRendering/third_party/dlss5nr/*.h text eol=lf

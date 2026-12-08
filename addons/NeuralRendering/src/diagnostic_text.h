@@ -4,6 +4,12 @@
 namespace neural {
 inline std::string FailureGuidance(const std::string& error) {
     const auto has=[&](const char* word){return error.find(word)!=std::string::npos;};
+    if(has("AMD adapter")||has("AMD capture adapter")) return "Select the AMD GPU for Lossless Scaling, or switch the NR backend to NVIDIA";
+    if(has("is already loaded from")) return "Disable LS addons/overlays that load NVIDIA libraries, then restart LS";
+    if(has("dlss5nr runtime folder")||has("dlss5nr_runtime.dll"))
+        return "Select the dlss5nr runtime folder (with zluda\\ and kernels\\) and install the AMD HIP SDK";
+    if(has("translation cache")||has("no translation")) return "Use the runtime package's own translation cache for this GPU";
+    if(has("AMD backend")) return "Check the dlss5nr runtime folder, the model file and the AMD HIP SDK; then Retry initialization";
     if(has("nvngx_dlssnr.dll was not found")) return "Select your nvngx_dlssnr.dll with Browse";
     if(has("NeuralRendering_nvngx.dll")) return "Repair/reinstall the matching manager and NR addon";
     if(has("NVIDIA adapter")||has("NVIDIA capture adapter")) return "Select a compatible NVIDIA GPU for Lossless Scaling";

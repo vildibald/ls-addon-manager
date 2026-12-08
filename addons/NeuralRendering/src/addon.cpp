@@ -19,6 +19,7 @@ std::unique_ptr<neural::Service> service;
 neural::PipelineSettings settings;
 bool enabled = true, rebuildPending = false;
 char modelPath[32768]{};
+char amdRuntimeDir[32768]{}; // AMD backend: folder holding dlss5nr_runtime.dll, zluda\ and kernels\
 neural::StatusReporter reporter;
 std::atomic<ULONGLONG> lastCaptureAt{0};
 std::atomic<double> lastCallbackMs{0};
@@ -121,11 +122,14 @@ void Save() {
     Put("pictureEnabled", settings.picture.enabled);
     for (const auto &c : neural::PictureControls)
         Put(c.key, settings.picture.*(c.value));
+    Put("backend", unsigned(settings.backend));
     host->SetConfig(Id, "modelPath", modelPath);
+    host->SetConfig(Id, "amdRuntimeDir", amdRuntimeDir);
     host->SaveConfig();
 }
 void Configure(bool rebuild) {
     settings.modelPath = Wide(modelPath);
+    settings.amdRuntimeDir = Wide(amdRuntimeDir);
     service->Configure(settings, enabled, rebuild);
     host->RequireRealFrameProcessing(enabled);
 }
@@ -244,6 +248,8 @@ EAM_EXPORT void AddonInitialize(IHost *supplied, ImGuiContext *context, void *al
     auto model = std::filesystem::path(path).parent_path() / L"nvngx_dlssnr.dll";
     const std::string defaultPath = Utf8(model.wstring());
     snprintf(modelPath, sizeof(modelPath), "%s", host->GetConfig(Id, "modelPath", defaultPath.c_str()));
+    snprintf(amdRuntimeDir, sizeof(amdRuntimeDir), "%s", host->GetConfig(Id, "amdRuntimeDir", ""));
+    settings.backend = neural::Backend(unsigned(Number("backend", 0, 0, 1)));
     enabled = Number("enabled", 1, 0, 1) != 0;
     settings.scalePercent = unsigned(Number("scalePercent", 100, 25, 100));
     settings.flowGrid = unsigned(Number("flowGrid", 4, 1, 4));
@@ -284,7 +290,10 @@ EAM_EXPORT void AddonInitialize(IHost *supplied, ImGuiContext *context, void *al
         return;
     }
     Configure(true);
-    host->Log(EAM_LOG_INFO, "DLSS NR started: original capture -> NVIDIA flow -> NR -> composition -> LSFG");
+    host->Log(EAM_LOG_INFO, settings.backend == neural::Backend::Amd
+                                ? "DLSS NR started (AMD backend, experimental): original capture -> compute flow -> "
+                                  "dlss5nr runtime -> composition -> LSFG"
+                                : "DLSS NR started: original capture -> NVIDIA flow -> NR -> composition -> LSFG");
     reporter.Start(Status);
 }
 EAM_EXPORT void AddonShutdown() {
@@ -313,7 +322,8 @@ EAM_EXPORT const char *GetAddonAuthor() {
     return "FriedSnowman";
 }
 EAM_EXPORT const char *GetAddonDescription() {
-    return "NVIDIA neural rendering on original captures before LSFG, with independent NVIDIA optical flow.";
+    return "DLSS neural rendering on original captures before LSFG. NVIDIA backend with NVIDIA optical flow; "
+           "experimental AMD backend through the dlss5nr runtime.";
 }
 EAM_EXPORT void AddonRenderSettings() {
     if (!host || !service)
@@ -323,9 +333,45 @@ EAM_EXPORT void AddonRenderSettings() {
         changed = true;
         rebuild = true;
     }
-    ImGui::TextWrapped("Processes real captures before LSFG. Requires NVIDIA, WGC, and a user-provided "
-                       "model. Every capture waits for processing; GPU load can reduce the frame rate. "
-                       "Captures contain no game depth or motion data.");
+    ImGui::TextWrapped("Processes real captures before LSFG. Requires WGC, a user-provided model, and an "
+                       "NVIDIA GPU (or, experimentally, an AMD GPU) as the Lossless Scaling GPU. Every capture "
+                       "waits for processing; GPU load can reduce the frame rate. Captures contain no game depth "
+                       "or motion data.");
+    eam::ui::SectionLabel("Backend");
+    int backend = int(settings.backend);
+    if (ImGui::Combo("NR backend", &backend, "NVIDIA (Optical Flow + NGX)\0AMD (dlss5nr runtime, experimental)\0")) {
+        settings.backend = neural::Backend(backend);
+        changed = true;
+        rebuild = true;
+    }
+    if (settings.backend == neural::Backend::Amd) {
+        ImGui::TextWrapped("UNTESTED. Runs NVIDIA's network on the AMD LS GPU through RedDukeDev's "
+                           "dlss5-nr-amd-custom runtime (ZLUDA). Needs the AMD HIP SDK and the runtime folder "
+                           "from that project's package (OptiScaler\\dlss5nr: dlss5nr_runtime.dll, zluda\\, "
+                           "kernels\\, cache\\). Optical flow is estimated with compute shaders.");
+        ImGui::SetNextItemWidth(-90);
+        if (ImGui::InputText("##amdruntime", amdRuntimeDir, sizeof(amdRuntimeDir),
+                             ImGuiInputTextFlags_EnterReturnsTrue)) {
+            changed = true;
+            rebuild = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Browse##amd")) {
+            wchar_t chosen[32768]{};
+            OPENFILENAMEW dialog{sizeof(dialog)};
+            dialog.lpstrFile = chosen;
+            dialog.nMaxFile = 32768;
+            dialog.lpstrFilter = L"dlss5nr runtime\0dlss5nr_runtime.dll\0DLL files\0*.dll\0";
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (GetOpenFileNameW(&dialog)) {
+                snprintf(amdRuntimeDir, sizeof(amdRuntimeDir), "%s",
+                         Utf8(std::filesystem::path(chosen).parent_path().wstring()).c_str());
+                changed = true;
+                rebuild = true;
+            }
+        }
+        ImGui::TextDisabled("Runtime folder (select dlss5nr_runtime.dll). Not included.");
+    }
     eam::ui::SectionLabel("Model file");
     ImGui::SetNextItemWidth(-90);
     if (ImGui::InputText("##model", modelPath, sizeof(modelPath), ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -356,6 +402,7 @@ EAM_EXPORT void AddonRenderSettings() {
         rebuild = true;
     }
     ImGui::TextDisabled("Percentage per axis; no hidden resolution cap.");
+    ImGui::BeginDisabled(settings.backend == neural::Backend::Amd); // NVIDIA Optical Flow controls
     int grid = settings.flowGrid == 1 ? 0 : settings.flowGrid == 2 ? 1 : 2;
     if (ImGui::Combo("Flow grid", &grid, "1 pixel\0 2 pixels\0 4 pixels (default)\0")) {
         settings.flowGrid = 1u << grid;
@@ -366,6 +413,7 @@ EAM_EXPORT void AddonRenderSettings() {
         settings.flowQuality = quality + 1;
         rebuild = true;
     }
+    ImGui::EndDisabled();
     eam::ui::SectionLabel("Model controls");
     if (ImGui::Button("Restore defaults")) {
         settings.model = neural::ModelSettings{};
@@ -399,6 +447,8 @@ EAM_EXPORT void AddonRenderSettings() {
         rebuild = true;
     }
     ImGui::TextWrapped("Do not use multipass other than to make bad memes.");
+    if (settings.backend == neural::Backend::Amd && settings.passes > 8)
+        ImGui::TextDisabled("The AMD runtime runs at most 8 passes.");
     if (ImGui::CollapsingHeader("Picture")) {
         changed |= ImGui::Checkbox("Enable picture adjustments", &settings.picture.enabled);
         ImGui::TextWrapped("Adjusts the finished image after DLSS5 and before Lossless Scaling. "

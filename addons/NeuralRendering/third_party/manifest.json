@@ -4,6 +4,8 @@
   "files": {
     "third_party/nvof/nvOpticalFlowD3D12.h": "f12bbc6c54278cb5d3ae81723ca0363644f672fc3e72b635a709470ffdd6886f",
     "third_party/nvof/nvOpticalFlowCommon.h": "cdbdbf0797fc02d2de1051520d4164bb1e36b7722009f46cb16216675319436a",
-    "third_party/optiscaler/dlssnr.hlsl": "5d33bbfad569786c06cad1c020c676cdafac31917f92767b0128cabf4daab125"
-  }
+    "third_party/optiscaler/dlssnr.hlsl": "5d33bbfad569786c06cad1c020c676cdafac31917f92767b0128cabf4daab125",
+    "third_party/dlss5nr/dlss5nr.h": "35cdda0e5d2871c216cfb3ddb40f2d88f8fc4c1802e0663a127148ccec30293d"
+  },
+  "dlss5_nr_amd_custom_commit": "ef16b95e35f5b3e0209cd942155663768a7d3c99"
 }

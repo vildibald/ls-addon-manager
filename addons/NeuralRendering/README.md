@@ -23,6 +23,19 @@ The 310.9.16.0 tests cover Default, Original and Fast model creation/evaluation/
 
 **Model** selects Default (the DLL chooses), Original (A), or Fast (B). Fast requests preset 2, the smaller network included in 310.9.16.0 and later; Original requests preset 1. This mapping is documented in the [runtime model research](https://github.com/mauri870/dlssnr-pytorch#the-lighter-network-3109160-and-later). An older DLL may ignore the Fast hint and keep using its original network. The existing Preset 3 option remains available for saved configurations.
 
+## AMD backend (experimental, untested)
+
+**Status: under development and untested on hardware.** It targets a mixed rig: an NVIDIA GPU renders the game, and an AMD Radeon (RDNA4 RX 9070 XT, the first target) is the Lossless Scaling GPU that also runs NR. Select **NR backend > AMD** in the panel.
+
+`capture -> compute optical flow (Upscalers FlowEstimator) -> dlss5nr runtime (linear mode, REPLACE) -> OptiScaler composition -> optional Picture adjustments -> LSFG`
+
+- The model runs through [RedDukeDev/dlss5-nr-amd-custom](https://github.com/RedDukeDev/dlss5-nr-amd-custom)'s `dlss5nr_runtime.dll` (MIT; header pinned in `third_party/dlss5nr/`, commit in `third_party/manifest.json`). That runtime runs NVIDIA's `nvngx_dlssnr.dll` on AMD through ZLUDA and native HIP kernels. Select the folder with `dlss5nr_runtime.dll`, `zluda\`, `kernels\` and `cache\` from that project's package. It needs the AMD HIP SDK. Nothing from it is bundled, and the model DLL stays user-provided. The translation cache only works with the exact ZLUDA build and model version (310.9.16.0) it was made for.
+- NVIDIA Optical Flow is replaced by the Upscalers addon's vendor-neutral compute `FlowEstimator`, run at the working resolution on the working proxy. Its vectors point from the current original to the previous one, in working pixels, which is the runtime's convention. The constant depth guide is passed too, because the runtime ignores motion without depth.
+- The runtime runs in linear mode (`dlss5nr_process_queue`) on the addon's own D3D12 queue, with GPU-side fences. Its REPLACE composition leaves the network image, so the pinned OptiScaler composition and Picture work unchanged. Multipass uses the runtime's own chain (at most 8 passes).
+- As on NVIDIA, a capture never passes through unenhanced. The first result is awaited during initialization. A capture the runtime skips is retried for up to 3 s, then processing pauses with the runtime's message.
+- If NVIDIA's `nvcuda.dll`, `nvapi64.dll` or `nvngx.dll` is already loaded in the LS process, initialization refuses. NVIDIA's network would bind to them by name instead of to the runtime's copies.
+- Expected cost, from the runtime's own figures on an RX 7900 XT at 1440p: 11/17/31/51 ms at 25/50/75/100% network scale, plus about 4 ms of synchronisation. LSFG shares the same GPU.
+
 ## Settings mapping
 
 Model and composition controls use the pinned OptiScaler implementation's values directly. There is no conversion of retired DLSS5NR01 settings; the new addon has a separate ID and schema.
