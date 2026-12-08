@@ -7,7 +7,8 @@ add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECUR
 
 # Vendor source hashes are checked before compiling any derived binary.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/manifest.json" vendor_manifest)
-foreach(source third_party/nvof/nvOpticalFlowD3D12.h third_party/nvof/nvOpticalFlowCommon.h third_party/optiscaler/dlssnr.hlsl)
+foreach(source third_party/nvof/nvOpticalFlowD3D12.h third_party/nvof/nvOpticalFlowCommon.h third_party/optiscaler/dlssnr.hlsl
+        third_party/dlss5nr/dlss5nr.h)
     string(JSON expected GET "${vendor_manifest}" files "${source}")
     file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${source}" actual)
     if(NOT actual STREQUAL expected)
@@ -34,8 +35,11 @@ neural_shader(bridge shaders/bridge.hlsl)
 neural_shader(picture_shader shaders/picture.hlsl)
 neural_shader(scene_change shaders/scene_change.hlsl)
 
-add_library(neural_backend STATIC src/gpu.cpp src/optical_flow.cpp src/composition.cpp src/model.cpp ${shader_headers})
-target_include_directories(neural_backend PUBLIC src third_party/nvof "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# AMD backend (untested): RedDukeDev's dlss5nr runtime, loaded at run time, and the
+# Upscalers addon's vendor-neutral compute flow estimator (MIT, shared source).
+add_library(neural_backend STATIC src/gpu.cpp src/optical_flow.cpp src/composition.cpp src/model.cpp
+    src/amd_model.cpp ../Upscalers/src/engine/flow_estimator.cpp ${shader_headers})
+target_include_directories(neural_backend PUBLIC src third_party/nvof ../Upscalers/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(neural_backend PUBLIC d3d12 dxgi d3dcompiler advapi32)
 target_compile_options(neural_backend PRIVATE /W4)
 

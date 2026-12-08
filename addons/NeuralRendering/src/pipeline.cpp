@@ -125,7 +125,8 @@ void Pipeline::Initialize(ID3D11Device *device, unsigned w, unsigned h, Encoding
     DXGI_ADAPTER_DESC description{};
     Check(adapter->GetDesc(&description), "Read capture adapter");
     dxgi->GetGPUThreadPriority(&metrics_.captureGpuPriority);
-    gpu_.Initialize(&description.AdapterLuid, metrics_.captureGpuPriority > 0);
+    gpu_.Initialize(&description.AdapterLuid, metrics_.captureGpuPriority > 0,
+                    s.backend == Backend::Amd ? Gpu::AmdVendor : Gpu::NvidiaVendor);
     metrics_.nrQueuePriority = gpu_.queue->GetDesc().Priority;
     SharedFence(capture11_, capture12_);
     SharedFence(consumed11_, consumed12_);
@@ -153,7 +154,7 @@ void Pipeline::Initialize(ID3D11Device *device, unsigned w, unsigned h, Encoding
         slot.keep = gpu_.Texture(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT);
         slot.working = gpu_.Texture(ww, wh, DXGI_FORMAT_R16G16B16A16_FLOAT);
         slot.model = gpu_.Texture(ww, wh, DXGI_FORMAT_R16G16B16A16_FLOAT);
-        if (s.passes > 1)
+        if (s.passes > 1 && s.backend != Backend::Amd) // The AMD runtime chains its own passes.
             slot.modelScratch = gpu_.Texture(ww, wh, DXGI_FORMAT_R16G16B16A16_FLOAT);
         slot.motion = gpu_.Texture(ww, wh, DXGI_FORMAT_R16G16_FLOAT);
         slot.summary = gpu_.Buffer(8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -161,6 +162,8 @@ void Pipeline::Initialize(ID3D11Device *device, unsigned w, unsigned h, Encoding
         slot.timings = gpu_.Buffer(40, D3D12_HEAP_TYPE_READBACK);
         slot.prepare.Initialize(gpu_.device.Get());
         slot.finish.Initialize(gpu_.device.Get());
+        if (s.backend == Backend::Amd)
+            slot.flowPass.Initialize(gpu_.device.Get());
     }
     depth_ = gpu_.Texture(ww, wh, DXGI_FORMAT_R32_FLOAT);
     composition_.Initialize(gpu_.device.Get());
@@ -168,7 +171,19 @@ void Pipeline::Initialize(ID3D11Device *device, unsigned w, unsigned h, Encoding
     guides_.Initialize(gpu_.device.Get(), g_initialize_guides, sizeof(g_initialize_guides));
     const NV_OF_PERF_LEVEL levels[] = {NV_OF_PERF_LEVEL_SLOW, NV_OF_PERF_LEVEL_MEDIUM, NV_OF_PERF_LEVEL_FAST};
     Mark(Stage::FlowInit);
-    flow_.Initialize(gpu_, w, h, s.flowGrid, levels[s.flowQuality - 1]);
+    if (s.backend == Backend::Amd) {
+        // Vendor-neutral compute flow (from the Upscalers addon), at the working resolution:
+        // the model's motion input needs working pixels, current -> previous original.
+        if (!estimator_.Init(gpu_.device.Get(), [](const char *m) {
+                OutputDebugStringA(m);
+                OutputDebugStringA("\n");
+            }))
+            throw std::runtime_error("Compute optical flow initialization failed");
+        if (!estimator_.Ensure(ww, wh))
+            throw std::runtime_error("Compute optical flow resources could not be created");
+    } else {
+        flow_.Initialize(gpu_, w, h, s.flowGrid, levels[s.flowQuality - 1]);
+    }
     auto &rec = slots_[0].prepare;
     rec.Begin(gpu_.fence.Get());
     depth_.Transition(rec.list.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -177,6 +192,19 @@ void Pipeline::Initialize(ID3D11Device *device, unsigned w, unsigned h, Encoding
     guides_.Dispatch(gpu_.device.Get(), rec, constants, sizeof(constants), {}, {&depth_, &slots_[0].motion},
                      (ww + 7) / 8, (wh + 7) / 8);
     depth_.Transition(rec.list.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (s.backend == Backend::Amd) {
+        gpu_.Submit(rec);
+        Mark(Stage::ModelInitWait);
+        if (!gpu_.Wait(rec.completion, INFINITE))
+            throw std::runtime_error("Guide initialization did not retire");
+        Mark(Stage::ModelInit);
+        amd_.Initialize(gpu_, slots_[0].working, depth_, slots_[0].motion, slots_[0].model, s.amdRuntimeDir,
+                        s.modelPath, s.amdDataDir, ww, wh, s.model, s.passes);
+        metrics_.passes = std::min(s.passes, 8u);
+        initialized_ = true;
+        Mark(Stage::Idle);
+        return;
+    }
     // Submit initialization even if feature creation throws after recording partial GPU work.
     try {
         Mark(Stage::ModelInit);
@@ -340,13 +368,31 @@ void Pipeline::Process(const EamRealFrame &frame, const CompositionSettings &set
             ++metrics_.cuts;
     }
     Mark(Stage::Flow);
-    flow_.Execute(gpu_, index, previous_ < 0 ? unsigned(index) : unsigned(previous_), reset, ready);
     auto &finish = slot.finish;
-    finish.Begin(gpu_.fence.Get());
-    flow_.Convert(gpu_, finish, slot.motion, reset);
-    finish.list->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query + 2);
-    Mark(Stage::Model);
-    model_.Evaluate(finish, slot.working, depth_, slot.motion, slot.model, reset);
+    if (Amd()) {
+        // Flow, then the runtime's own capture/network/output on this queue, then composition.
+        auto &flow = slot.flowPass;
+        flow.Begin(gpu_.fence.Get());
+        slot.working.Transition(flow.list.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        slot.motion.Transition(flow.list.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (reset)
+            estimator_.Forget(); // Zero vectors; the runtime also drops the network history.
+        estimator_.Record(flow.list.Get(), index, slot.working.object.Get(), slot.working.format,
+                          slot.motion.object.Get(), nullptr);
+        slot.motion.Transition(flow.list.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        flow.list->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query + 2);
+        gpu_.Submit(flow);
+        Mark(Stage::Model);
+        amd_.Evaluate(gpu_, slot.working, depth_, slot.motion, slot.model, reset);
+        finish.Begin(gpu_.fence.Get());
+    } else {
+        flow_.Execute(gpu_, index, previous_ < 0 ? unsigned(index) : unsigned(previous_), reset, ready);
+        finish.Begin(gpu_.fence.Get());
+        flow_.Convert(gpu_, finish, slot.motion, reset);
+        finish.list->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query + 2);
+        Mark(Stage::Model);
+        model_.Evaluate(finish, slot.working, depth_, slot.motion, slot.model, reset);
+    }
     Resource *result = &slot.model;
     for (size_t pass = 0; pass < extraModels_.size(); ++pass) {
         Resource *next = result == &slot.model ? &slot.modelScratch : &slot.model;
@@ -408,7 +454,10 @@ bool Pipeline::Retire() {
                 return false;
         extraModels_.clear();
     }
-    if (!model_.Shutdown() || !flow_.Shutdown())
+    if (Amd()) {
+        amd_.Shutdown();
+        estimator_.Shutdown();
+    } else if (!model_.Shutdown() || !flow_.Shutdown())
         return false;
     initialized_ = false;
     return true;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "amd_model.h"
 #include "composition.h"
 #include "model.h"
 #include "optical_flow.h"
@@ -7,11 +8,16 @@
 #include "progress.h"
 #include <chrono>
 #include <d3d11_4.h>
+#include <engine/flow_estimator.h>
 #include <eam/real_frame.h>
 #include <memory>
 #include <vector>
 
 namespace neural {
+// Nvidia: NVIDIA Optical Flow + NGX model (the original path).
+// Amd (UNTESTED): the Upscalers addon's compute flow estimator + RedDukeDev's dlss5nr
+// runtime, for an AMD Lossless Scaling GPU (e.g. RTX game GPU + Radeon LS GPU).
+enum class Backend : unsigned { Nvidia = 0, Amd = 1 };
 struct PipelineSettings {
     static constexpr unsigned MaxPasses = 10;
     ModelSettings model;
@@ -20,6 +26,8 @@ struct PipelineSettings {
     unsigned passes = 1;
     unsigned scalePercent = 100, flowGrid = 4, flowQuality = 2;
     std::wstring modelPath, forwarderPath, cachePath;
+    Backend backend = Backend::Nvidia;
+    std::wstring amdRuntimeDir, amdDataDir;
 };
 struct PipelineMetrics {
     uint64_t accepted = 0, cuts = 0, resets = 0;
@@ -58,6 +66,7 @@ class Pipeline {
         Resource proxy, keep, working, model, motion, summary, readback, timings;
         Resource modelScratch; // Allocated only for multipass; working stays the resolve anchor.
         Recording prepare, finish;
+        Recording flowPass; // AMD backend only: estimated flow, submitted before the runtime call.
         uint64_t consumed = 0;
         bool hasTimings = false;
     };
@@ -76,6 +85,9 @@ class Pipeline {
     OpticalFlow flow_;
     Model model_;
     std::vector<std::unique_ptr<Model>> extraModels_;
+    AmdModel amd_;
+    FlowEstimator estimator_;
+    bool Amd() const { return settings_.backend == Backend::Amd; }
     PipelineSettings settings_;
     PipelineMetrics metrics_;
     Encoding encoding_ = Encoding::Sdr709;
